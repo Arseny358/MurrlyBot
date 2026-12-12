@@ -180,8 +180,11 @@ async def run():
     all_tasks = [*background_tasks, exchange_task, webhook_task, web_task]
     try:
         # Не прекращаем сервис при завершении однократной регистрации webhook.
+        # background_tasks[1] восстанавливает сообщения один раз и штатно
+        # завершается; это не является причиной останавливать FastAPI.
+        long_running_tasks = [task for i, task in enumerate(background_tasks) if i != 1]
         done, _ = await asyncio.wait(
-            [web_task, exchange_task, *background_tasks],
+            [web_task, exchange_task, *long_running_tasks],
             return_when=asyncio.FIRST_COMPLETED,
         )
         for task in done:
