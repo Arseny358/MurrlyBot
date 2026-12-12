@@ -4,6 +4,7 @@ import random
 import sqlite3
 from datetime import datetime, timedelta
 
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import bot_now, get_bool, get_int, get_setting
@@ -66,6 +67,17 @@ def init_honey_db():
             value TEXT NOT NULL
         );
         """)
+
+        # Безопасная миграция: старые группы остаются в БД, но могут быть
+        # выключены из рассылки после удаления бота.
+        chat_columns = {
+            row["name"]
+            for row in con.execute("PRAGMA table_info(chats)").fetchall()
+        }
+        if "is_active" not in chat_columns:
+            con.execute(
+                "ALTER TABLE chats ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"
+            )
 
         columns = {
             row["name"]
@@ -136,21 +148,61 @@ def register_chat(chat_id: int, chat_type: str, title: str | None = None):
         return
     with connect() as con:
         con.execute("""
-            INSERT INTO chats(chat_id, chat_type, title, last_seen)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO chats(chat_id, chat_type, title, last_seen, is_active)
+            VALUES (?, ?, ?, ?, 1)
             ON CONFLICT(chat_id) DO UPDATE SET
                 chat_type=excluded.chat_type,
                 title=excluded.title,
-                last_seen=excluded.last_seen
+                last_seen=excluded.last_seen,
+                is_active=1
         """, (chat_id, chat_type, title or "", bot_now().isoformat(timespec="seconds")))
 
 
 def get_registered_chats():
     with connect() as con:
         rows = con.execute(
-            "SELECT chat_id FROM chats WHERE chat_type IN ('group', 'supergroup') ORDER BY chat_id"
+            "SELECT chat_id FROM chats "
+            "WHERE chat_type IN ('group', 'supergroup') AND is_active=1 "
+            "ORDER BY chat_id"
         ).fetchall()
     return [int(row["chat_id"]) for row in rows]
+
+
+def deactivate_chat(chat_id: int):
+    """Исключает недоступную группу из раздач, не удаляя историю и статистику."""
+    with connect() as con:
+        con.execute("UPDATE chats SET is_active=0 WHERE chat_id=?", (int(chat_id),))
+        con.execute(
+            "UPDATE honey_giveaways SET active=0 "
+            "WHERE chat_id=? AND active=1",
+            (int(chat_id),),
+        )
+
+
+def handle_unavailable_chat(chat_id: int, exc: Exception) -> bool:
+    """Отключает чат только по постоянной ошибке Telegram о его недоступности."""
+    if not isinstance(exc, (TelegramBadRequest, TelegramForbiddenError)):
+        return False
+
+    error_text = str(exc).lower()
+    permanent = (
+        "bot was kicked" in error_text
+        or "bot is not a member" in error_text
+        or "chat not found" in error_text
+    )
+    if not permanent:
+        return False
+
+    deactivate_chat(chat_id)
+    print(f"Honey: chat {chat_id} deactivated after Telegram error: {exc}")
+    return True
+
+
+def is_message_not_modified(exc: Exception) -> bool:
+    return (
+        isinstance(exc, TelegramBadRequest)
+        and "message is not modified" in str(exc).lower()
+    )
 
 
 def get_wallet(user_id: int):
@@ -402,7 +454,8 @@ async def launch_giveaway(bot, chat_id: int, kind: str, schedule_day: str, sched
         set_giveaway_message(giveaway_id, message.message_id)
         return True
     except Exception as exc:
-        print(f"Honey giveaway send failed for chat {chat_id}: {exc}")
+        if not handle_unavailable_chat(chat_id, exc):
+            print(f"Honey giveaway send failed for chat {chat_id}: {exc}")
         delete_giveaway(giveaway_id)
         return False
 
@@ -443,7 +496,10 @@ async def refresh_active_giveaway_messages(bot):
                 reply_markup=honey_keyboard(int(row["id"])),
             )
         except Exception as exc:
-            print(f"Honey active message refresh failed: {exc}")
+            if is_message_not_modified(exc):
+                continue
+            if not handle_unavailable_chat(row["chat_id"], exc):
+                print(f"Honey active message refresh failed: {exc}")
 
 
 def get_expired_active_giveaways():
@@ -501,7 +557,10 @@ async def honey_expiration_scheduler(bot):
                             reply_markup=None,
                         )
                     except Exception as exc:
-                        print(f"Honey expiration message edit failed: {exc}")
+                        if is_message_not_modified(exc):
+                            continue
+                        if not handle_unavailable_chat(giveaway["chat_id"], exc):
+                            print(f"Honey expiration message edit failed: {exc}")
         except Exception as exc:
             print(f"Honey expiration scheduler error: {exc}")
         await asyncio.sleep(10)

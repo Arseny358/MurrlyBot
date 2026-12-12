@@ -8,9 +8,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+
+from aiogram.types import Update
 
 from backup import create_backup_archive
 from config import (
@@ -58,6 +60,12 @@ from profiles import get_profile
 from vip import get_vip_status, purchase_vip
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+# Stable secret derived from BOT_TOKEN: no additional environment variable needed.
+# Never return or print this value.
+WEBHOOK_SECRET = hashlib.sha256(
+    ("murrlybot-webhook-v1:" + BOT_TOKEN).encode("utf-8")
+).hexdigest()
+WEBHOOK_PATH = "/telegram-webhook"
 STATIC_DIR = Path(__file__).with_name("miniapp_static")
 INIT_DATA_MAX_AGE_SECONDS = 24 * 60 * 60
 ADMIN_SESSION_HOURS = 24
@@ -317,6 +325,46 @@ def _bootstrap_payload(user: dict):
 @app.get("/health")
 def health():
     return {"ok": True, "service": "murrlybot-miniapp", "economy_update": 2}
+
+
+@app.post(WEBHOOK_PATH)
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str = Header(
+        default="", alias="X-Telegram-Bot-Api-Secret-Token"
+    ),
+):
+    """Только Telegram с корректным секретом может отправлять updates."""
+    if not BOT_TOKEN or not hmac.compare_digest(
+        x_telegram_bot_api_secret_token, WEBHOOK_SECRET
+    ):
+        raise HTTPException(403, "Webhook authentication failed.")
+
+    if _bot_instance is None:
+        raise HTTPException(503, "Telegram bot is not initialized.")
+
+    # Защита от случайных/вредоносных слишком крупных запросов.
+    if request.headers.get("content-length"):
+        try:
+            if int(request.headers["content-length"]) > 1024 * 1024:
+                raise HTTPException(413, "Update is too large.")
+        except ValueError:
+            raise HTTPException(400, "Invalid Content-Length.")
+    body = await request.body()
+    if len(body) > 1024 * 1024:
+        raise HTTPException(413, "Update is too large.")
+
+    try:
+        payload = json.loads(body)
+        update = Update.model_validate(payload, context={"bot": _bot_instance})
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, "Invalid Telegram update.") from exc
+
+    # Отвечаем Telegram только после обработки, чтобы при сбое был retry.
+    # start.py регистрирует webhook с max_connections=1.
+    import main as bot_main
+    await bot_main.dp.feed_update(_bot_instance, update)
+    return {"ok": True}
 
 
 @app.get("/api/bootstrap")

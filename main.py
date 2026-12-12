@@ -8,9 +8,9 @@ from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.enums import ParseMode, ChatType
+from aiogram.enums import ParseMode, ChatType, ChatMemberStatus
 from aiogram.client.default import DefaultBotProperties
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, ChatMemberUpdated
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 from aiogram.methods import SendMessage
 from aiogram.fsm.context import FSMContext
@@ -30,6 +30,7 @@ from database import (
 from honey import (
     init_honey_db,
     register_chat,
+    deactivate_chat,
     get_wallet,
     get_giveaway,
     claim_honey,
@@ -665,6 +666,24 @@ async def cmd_vip(message: Message):
         vip_card_text(mention(message.from_user), message.from_user.id),
         reply_markup=vip_keyboard(message.from_user.id),
     )
+
+
+@dp.my_chat_member()
+async def bot_membership_changed(event: ChatMemberUpdated):
+    """Реагируем на удаление и повторное добавление бота в группу."""
+    if event.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        return
+
+    status = event.new_chat_member.status
+    if status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED}:
+        deactivate_chat(event.chat.id)
+    elif status in {
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.ADMINISTRATOR,
+        ChatMemberStatus.CREATOR,
+        ChatMemberStatus.RESTRICTED,
+    }:
+        register_chat(event.chat.id, event.chat.type.value, event.chat.title or "")
 
 
 @dp.message(F.new_chat_members)
@@ -1961,7 +1980,8 @@ async def text_handler(message: Message):
         await message.answer(result_text)
 
 
-async def main():
+def initialize_services():
+    """Инициализация таблиц и фоновых задач без запуска Telegram polling."""
     init_db()
     init_config_db()
     init_honey_db()
@@ -1971,22 +1991,27 @@ async def main():
     init_gifts_db()
     init_profiles_db()
 
-    # Только штатные раздачи по расписанию из админ-панели.
-    # Одноразовая демо-раздача после обновления удалена.
-    asyncio.create_task(honey_scheduler(bot))
+    # Планировщики не зависят от способа получения Telegram updates.
+    tasks = [
+        asyncio.create_task(honey_scheduler(bot)),
+        asyncio.create_task(refresh_active_giveaway_messages(bot)),
+        asyncio.create_task(honey_expiration_scheduler(bot)),
+        asyncio.create_task(marriage_decay_scheduler()),
+        asyncio.create_task(backup_scheduler(bot)),
+    ]
+    return tasks
 
-    # Восстанавливаем интерфейс уже активных раздач после рестарта.
-    asyncio.create_task(refresh_active_giveaway_messages(bot))
-    asyncio.create_task(honey_expiration_scheduler(bot))
 
-    # Естественный спад здоровья браков.
-    asyncio.create_task(marriage_decay_scheduler())
-
-    # Собственный бэкап базы, независимый от функции Bothost.
-    asyncio.create_task(backup_scheduler(bot))
-
-    print("MurrlyBot admin + VIP + backup update starting...")
-    await dp.start_polling(bot)
+async def main():
+    tasks = initialize_services()
+    try:
+        # При запуске main.py вручную по-прежнему доступен polling.
+        # Production start.py использует webhook вместо этого метода.
+        await dp.start_polling(bot)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 if __name__ == "__main__":
