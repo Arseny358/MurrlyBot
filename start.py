@@ -1,5 +1,6 @@
 import asyncio
 import os
+import signal
 from urllib.parse import urlparse
 
 import uvicorn
@@ -10,6 +11,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 import main as bot_main
 from daily_tasks import init_daily_tasks_db
 from exchange import init_exchange_db, market_scheduler
+from honey import get_registered_chats, handle_unavailable_chat
 from miniapp_server import app, set_bot_instance, WEBHOOK_PATH, WEBHOOK_SECRET
 
 
@@ -145,8 +147,82 @@ async def register_webhook_forever():
         await asyncio.sleep(30)
 
 
+SHUTDOWN_MESSAGE = (
+    "🛑 <b>MurrlyBot остановлен.</b>\n\n"
+    "Команды, раздачи мёдика и Mini App временно недоступны. "
+    "Когда сервер включат снова, бот продолжит работу. 🐝"
+)
+
+
+async def notify_groups_on_shutdown(bot, chat_ids=None):
+    """Best-effort notification before closing Telegram's HTTP session.
+
+    Docker may send SIGKILL before the send finishes, so keep a short timeout
+    and avoid delaying container shutdown indefinitely.
+    """
+    if os.getenv("SHUTDOWN_NOTICE_ENABLED", "1").strip().lower() in {
+        "0", "false", "no", "off",
+    }:
+        print("Shutdown chat notice disabled by SHUTDOWN_NOTICE_ENABLED")
+        return {"sent": 0, "total": 0}
+
+    ids = list(chat_ids if chat_ids is not None else get_registered_chats())
+    if not ids:
+        print("Shutdown chat notice: no active groups")
+        return {"sent": 0, "total": 0}
+
+    semaphore = asyncio.Semaphore(3)
+    sent = 0
+
+    async def notify_one(chat_id):
+        nonlocal sent
+        async with semaphore:
+            try:
+                # The bot session middleware retries network errors. Bound each
+                # request so a broken connection cannot stall shutdown.
+                await asyncio.wait_for(
+                    bot.send_message(
+                        chat_id,
+                        SHUTDOWN_MESSAGE,
+                        disable_notification=True,
+                    ),
+                    timeout=2.5,
+                )
+                sent += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not handle_unavailable_chat(chat_id, exc):
+                    print(f"Shutdown notice failed for chat {chat_id}: {exc}")
+
+    tasks = [asyncio.create_task(notify_one(chat_id)) for chat_id in ids]
+    try:
+        # Keep within the typical Docker stop grace period.
+        done, pending = await asyncio.wait(tasks, timeout=6.0)
+        if pending:
+            print(f"Shutdown notice: {len(pending)} group(s) timed out")
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    print(f"Shutdown notice: sent to {sent}/{len(ids)} active group(s)")
+    return {"sent": sent, "total": len(ids)}
+
+
 async def run():
     set_bot_instance(bot_main.bot)
+
+    # Bothost / Docker normally stops the container with SIGTERM.
+    # Uvicorn signal handlers are disabled below because asyncio owns shutdown.
+    shutdown_requested = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, shutdown_requested.set)
+        signal_handler_installed = True
+    except (NotImplementedError, RuntimeError, ValueError):
+        signal_handler_installed = False
 
     # Важно: инициализируем старые таблицы до новых, без обнуления данных.
     background_tasks = bot_main.initialize_services()
@@ -177,14 +253,15 @@ async def run():
     webhook_task = asyncio.create_task(register_webhook_forever())
     print(f"MurrlyBot webhook + Mini App starting on 0.0.0.0:{port}")
 
-    all_tasks = [*background_tasks, exchange_task, webhook_task, web_task]
+    shutdown_task = asyncio.create_task(shutdown_requested.wait())
+    all_tasks = [*background_tasks, exchange_task, webhook_task, web_task, shutdown_task]
     try:
         # Не прекращаем сервис при завершении однократной регистрации webhook.
         # background_tasks[1] восстанавливает сообщения один раз и штатно
         # завершается; это не является причиной останавливать FastAPI.
         long_running_tasks = [task for i, task in enumerate(background_tasks) if i != 1]
         done, _ = await asyncio.wait(
-            [web_task, exchange_task, *long_running_tasks],
+            [web_task, exchange_task, *long_running_tasks, shutdown_task],
             return_when=asyncio.FIRST_COMPLETED,
         )
         for task in done:
@@ -192,11 +269,29 @@ async def run():
                 raise task.exception()
     finally:
         server.should_exit = True
+
+        # Stop schedulers first to prevent competing Telegram requests.
         for task in all_tasks:
             if task is not web_task:
                 task.cancel()
-        await asyncio.gather(*all_tasks, return_exceptions=True)
+        await asyncio.gather(
+            *(task for task in all_tasks if task is not web_task),
+            return_exceptions=True,
+        )
+
+        # Only a graceful explicit SIGTERM triggers the notification.
+        # Failures, startup errors, and routine task exits do not send it.
+        if shutdown_requested.is_set():
+            try:
+                await notify_groups_on_shutdown(bot_main.bot)
+            except Exception as exc:
+                print(f"Shutdown notice unexpectedly failed: {exc}")
+
+        # Telegram HTTP session must stay open until messages are sent.
+        await asyncio.gather(web_task, return_exceptions=True)
         await bot_main.bot.session.close()
+        if signal_handler_installed:
+            loop.remove_signal_handler(signal.SIGTERM)
 
 
 if __name__ == "__main__":
