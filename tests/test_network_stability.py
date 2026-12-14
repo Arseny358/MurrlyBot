@@ -24,7 +24,7 @@ from honey import (
     is_message_not_modified,
     register_chat,
 )
-from start import get_webhook_url
+from start import get_webhook_url, notify_groups_on_shutdown, SHUTDOWN_MESSAGE
 
 
 class NetworkStabilityTests(unittest.TestCase):
@@ -73,6 +73,48 @@ class NetworkStabilityTests(unittest.TestCase):
         with patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "http://example.org"}):
             with self.assertRaises(ValueError):
                 get_webhook_url()
+
+
+class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_notice_sent_to_active_chats(self):
+        class FakeBot:
+            def __init__(self):
+                self.messages = []
+
+            async def send_message(self, chat_id, text, **kwargs):
+                self.messages.append((chat_id, text, kwargs))
+
+        bot = FakeBot()
+        with patch.dict(os.environ, {"SHUTDOWN_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_shutdown(bot, chat_ids=[-100900000010, -100900000011])
+        self.assertEqual(result, {"sent": 2, "total": 2})
+        self.assertEqual({m[0] for m in bot.messages}, {-100900000010, -100900000011})
+        self.assertTrue(all(m[1] == SHUTDOWN_MESSAGE for m in bot.messages))
+
+    async def test_shutdown_notice_can_be_disabled(self):
+        class FakeBot:
+            async def send_message(self, chat_id, text, **kwargs):
+                raise AssertionError("No message should be sent")
+
+        with patch.dict(os.environ, {"SHUTDOWN_NOTICE_ENABLED": "0"}):
+            result = await notify_groups_on_shutdown(FakeBot(), chat_ids=[-100900000012])
+        self.assertEqual(result, {"sent": 0, "total": 0})
+
+    async def test_unavailable_group_removed_after_failed_notice(self):
+        chat_id = -100900000013
+        register_chat(chat_id, "supergroup", "test")
+
+        class FakeBot:
+            async def send_message(self, chat_id, text, **kwargs):
+                raise TelegramForbiddenError(
+                    method=SendMessage(chat_id=chat_id, text=text),
+                    message="Forbidden: bot was kicked from the supergroup chat",
+                )
+
+        with patch.dict(os.environ, {"SHUTDOWN_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_shutdown(FakeBot(), chat_ids=[chat_id])
+        self.assertEqual(result["sent"], 0)
+        self.assertNotIn(chat_id, get_registered_chats())
 
 
 if __name__ == "__main__":
