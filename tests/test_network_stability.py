@@ -31,6 +31,8 @@ from start import (
     get_webhook_url, register_webhook_forever,
     notify_groups_on_shutdown, SHUTDOWN_MESSAGE,
     notify_groups_on_startup, STARTUP_MESSAGE,
+    register_lifecycle_instance, can_send_lifecycle_notice,
+    announce_startup_after_server_ready,
 )
 from bot_lifecycle import init_lifecycle_db, claim_active_instance, is_active_instance
 from greetings import (
@@ -142,7 +144,7 @@ class StartupNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"sent": 0, "total": 1})
         self.assertNotIn(chat_id, get_registered_chats())
 
-    async def test_sent_only_after_webhook_registration_succeeds(self):
+    async def test_successful_webhook_marks_ready_without_sending_twice(self):
         class FakeBot:
             def __init__(self):
                 self.calls = 0
@@ -152,14 +154,51 @@ class StartupNotificationTests(unittest.IsolatedAsyncioTestCase):
                 return True
 
         bot = FakeBot()
+        ready = asyncio.Event()
         with patch("start.bot_main.bot", bot), \
              patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify, \
              patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
-            await register_webhook_forever()
+            await register_webhook_forever(ready)
         self.assertEqual(bot.calls, 1)
+        self.assertTrue(ready.is_set())
+        notify.assert_not_awaited()
+
+    async def test_startup_message_fallback_when_webhook_is_not_confirmed(self):
+        bot = object()
+        ready = asyncio.Event()
+        shutdown = asyncio.Event()
+        with patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify:
+            await announce_startup_after_server_ready(
+                bot,
+                webhook_ready=ready,
+                shutdown_requested=shutdown,
+                instance_token="current-process",
+                wait_seconds=0.01,
+            )
         notify.assert_awaited_once_with(
-            bot, instance_token=None, shutdown_requested=None
+            bot,
+            chat_ids=None,
+            instance_token="current-process",
+            shutdown_requested=shutdown,
         )
+
+    async def test_invalid_webhook_setting_does_not_stop_lifecycle_announcement(self):
+        ready = asyncio.Event()
+        with patch("start.get_webhook_url", side_effect=ValueError("broken config")):
+            await register_webhook_forever(ready)
+        self.assertFalse(ready.is_set())
+        bot = object()
+        shutdown = asyncio.Event()
+        with patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify:
+            await announce_startup_after_server_ready(
+                bot,
+                webhook_ready=ready,
+                shutdown_requested=shutdown,
+                instance_token=None,
+                wait_seconds=0.01,
+            )
+        notify.assert_awaited_once()
+
 
 
 class LifecycleCoordinationTests(unittest.IsolatedAsyncioTestCase):
@@ -234,46 +273,33 @@ class LifecycleCoordinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"sent": 1, "total": 1})
         self.assertEqual(bot.messages, [SHUTDOWN_MESSAGE])
 
-    async def test_shutdown_requested_during_webhook_setup_skips_startup(self):
-        class FakeBot:
-            async def set_webhook(self, **kwargs):
-                return True
-
-        bot = FakeBot()
+    async def test_shutdown_before_announcement_prevents_startup_notice(self):
+        bot = object()
         stop = asyncio.Event()
         stop.set()
-        with patch("start.bot_main.bot", bot), \
-             patch("start.claim_active_instance") as claim, \
-             patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify, \
-             patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
-            await register_webhook_forever(
-                instance_token="instance-not-starting", shutdown_requested=stop
+        ready = asyncio.Event()
+        with patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify:
+            await announce_startup_after_server_ready(
+                bot,
+                webhook_ready=ready,
+                shutdown_requested=stop,
+                instance_token="instance-stopped",
+                wait_seconds=0,
             )
-        claim.assert_not_called()
         notify.assert_not_awaited()
 
-    async def test_webhook_claims_current_instance_before_start_notice(self):
-        class FakeBot:
-            async def set_webhook(self, **kwargs):
-                return True
+    async def test_claim_is_independent_of_webhook_registration(self):
+        instance_token = "instance-claimed-early"
+        self.assertEqual(register_lifecycle_instance(instance_token), instance_token)
+        self.assertTrue(is_active_instance(instance_token))
 
-        bot = FakeBot()
-        events = []
-        def claim(token):
-            events.append(("claim", token))
+    def test_sqlite_errors_do_not_disable_notices(self):
+        from sqlite3 import OperationalError
+        with patch("start.claim_active_instance", side_effect=OperationalError("locked")):
+            self.assertIsNone(register_lifecycle_instance("token"))
+        with patch("start.is_active_instance", side_effect=OperationalError("locked")):
+            self.assertTrue(can_send_lifecycle_notice("token"))
 
-        async def notify(_bot, **kwargs):
-            events.append(("notice", kwargs["instance_token"]))
-
-        with patch("start.bot_main.bot", bot), \
-             patch("start.claim_active_instance", side_effect=claim), \
-             patch("start.notify_groups_on_startup", side_effect=notify), \
-             patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
-            await register_webhook_forever(instance_token="instance-healthy")
-        self.assertEqual(events, [
-            ("claim", "instance-healthy"),
-            ("notice", "instance-healthy"),
-        ])
 
 
 class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
