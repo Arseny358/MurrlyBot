@@ -683,7 +683,10 @@ async def bot_membership_changed(event: ChatMemberUpdated):
         ChatMemberStatus.CREATOR,
         ChatMemberStatus.RESTRICTED,
     }:
-        register_chat(event.chat.id, event.chat.type.value, event.chat.title or "")
+        # В aiogram/Telegram chat.type иногда уже обычная строка, а не Enum.
+        # Поддерживаем оба варианта: "supergroup" и ChatType.SUPERGROUP.
+        chat_type = getattr(event.chat.type, "value", event.chat.type)
+        register_chat(event.chat.id, str(chat_type), event.chat.title or "")
 
 
 @dp.message(F.new_chat_members)
