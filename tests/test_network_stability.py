@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from aiogram.enums import ChatType
-from main import bot_membership_changed
 
 _TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["DATA_DIR"] = _TEMP_DIR.name
@@ -28,6 +27,7 @@ from honey import (
     register_chat,
 )
 from start import get_webhook_url, notify_groups_on_shutdown, SHUTDOWN_MESSAGE
+from main import bot_membership_changed
 
 
 class NetworkStabilityTests(unittest.TestCase):
