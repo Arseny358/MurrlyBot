@@ -138,6 +138,14 @@ async def register_webhook_forever():
             )
             if result:
                 print(f"Telegram webhook registered: {url}")
+                # Notify only after the web server and Telegram webhook
+                # are ready. A temporary Bot API outage delays the notice.
+                try:
+                    await notify_groups_on_startup(bot_main.bot)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print(f"Startup chat notice unexpectedly failed: {exc}")
                 return
             print("Telegram rejected webhook registration; retrying in 30s.")
         except asyncio.CancelledError:
@@ -145,6 +153,68 @@ async def register_webhook_forever():
         except Exception as exc:
             print(f"Telegram webhook registration failed: {exc}; retrying in 30s.")
         await asyncio.sleep(30)
+
+
+STARTUP_MESSAGE = (
+    "🟢 <b>MurrlyBot снова в сети!</b>\n\n"
+    "🐝 Бот запущен! Команды, раздачи мёдика и Mini App снова доступны. "
+    "Добро пожаловать обратно в наш улей! 🍯"
+)
+
+
+async def notify_groups_on_startup(bot, chat_ids=None):
+    """Best-effort start notice after successful Telegram webhook registration.
+
+    Uses the same active-chat list as the existing shutdown notice. Keep
+    network failures from blocking a healthy bot startup.
+    """
+    if os.getenv("STARTUP_NOTICE_ENABLED", "1").strip().lower() in {
+        "0", "false", "no", "off",
+    }:
+        print("Startup chat notice disabled by STARTUP_NOTICE_ENABLED")
+        return {"sent": 0, "total": 0}
+
+    ids = list(chat_ids if chat_ids is not None else get_registered_chats())
+    if not ids:
+        print("Startup chat notice: no active groups")
+        return {"sent": 0, "total": 0}
+
+    semaphore = asyncio.Semaphore(3)
+    sent = 0
+
+    async def notify_one(chat_id):
+        nonlocal sent
+        async with semaphore:
+            try:
+                await asyncio.wait_for(
+                    bot.send_message(
+                        chat_id,
+                        STARTUP_MESSAGE,
+                        disable_notification=True,
+                    ),
+                    timeout=2.5,
+                )
+                sent += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not handle_unavailable_chat(chat_id, exc):
+                    print(f"Startup notice failed for chat {chat_id}: {exc}")
+
+    tasks = [asyncio.create_task(notify_one(chat_id)) for chat_id in ids]
+    try:
+        # Nonessential announcement must not delay normal bot operation.
+        _done, pending = await asyncio.wait(tasks, timeout=6.0)
+        if pending:
+            print(f"Startup notice: {len(pending)} group(s) timed out")
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    print(f"Startup notice: sent to {sent}/{len(ids)} active group(s)")
+    return {"sent": sent, "total": len(ids)}
 
 
 SHUTDOWN_MESSAGE = (
