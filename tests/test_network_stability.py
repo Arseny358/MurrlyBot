@@ -204,6 +204,21 @@ class GroupGreetingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("User8", text)
         self.assertIn("<b>Test</b>", farewell)
 
+    def test_every_welcome_mentions_rules_without_changing_farewells(self):
+        from greetings import WELCOME_TEMPLATES, FAREWELL_TEMPLATES
+
+        for template in WELCOME_TEMPLATES:
+            with self.subTest(template=template[:30]), patch(
+                "greetings.random.choice", return_value=template
+            ):
+                text = format_welcome(["<b>New member</b>"])
+                self.assertIn("Обязательно загляни в правила чата", text)
+                self.assertIn("«Правила»", text)
+
+        with patch("greetings.random.choice", return_value=FAREWELL_TEMPLATES[0]):
+            text = format_farewell("<b>Leaving member</b>")
+        self.assertNotIn("Обязательно загляни в правила чата", text)
+
     async def test_welcome_is_sent_once_to_humans_with_escaped_names(self):
         chat_id = -100900000033
         person_one = SimpleNamespace(
