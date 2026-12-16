@@ -121,13 +121,21 @@ def get_webhook_url() -> str:
     return configured + WEBHOOK_PATH
 
 
-async def register_webhook_forever(*, instance_token=None, shutdown_requested=None):
-    """Восстанавливает регистрацию после временных ошибок Bot API."""
+async def register_webhook_forever(webhook_ready=None):
+    """Retry Telegram webhook setup separately from lifecycle notices.
+
+    Telegram can keep an already registered webhook while this call fails.
+    A failure here must not silently disable the status announcements.
+    """
     try:
         url = get_webhook_url()
     except ValueError as exc:
-        print(f"Webhook configuration error: {exc}")
-        raise
+        print(
+            f"Webhook configuration error: {exc}. "
+            "Existing webhook may still serve commands; check WEBHOOK_PUBLIC_URL.",
+            flush=True,
+        )
+        return
 
     while True:
         try:
@@ -139,31 +147,9 @@ async def register_webhook_forever(*, instance_token=None, shutdown_requested=No
                 max_connections=1,
             )
             if result:
-                print(f"Telegram webhook registered: {url}")
-                # SIGTERM can arrive during registration; never announce
-                # startup if this instance is already shutting down.
-                if shutdown_requested is not None and shutdown_requested.is_set():
-                    print("Startup notice skipped: shutdown already requested")
-                    return
-
-                if instance_token is not None:
-                    try:
-                        # The newest healthy instance supersedes older ones.
-                        claim_active_instance(instance_token)
-                    except Exception as exc:
-                        print(f"Lifecycle state unavailable; skipping notices: {exc}")
-                        return
-
-                try:
-                    await notify_groups_on_startup(
-                        bot_main.bot,
-                        instance_token=instance_token,
-                        shutdown_requested=shutdown_requested,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    print(f"Startup chat notice unexpectedly failed: {exc}")
+                print(f"Telegram webhook registered: {url}", flush=True)
+                if webhook_ready is not None:
+                    webhook_ready.set()
                 return
             print("Telegram rejected webhook registration; retrying in 30s.")
         except asyncio.CancelledError:
@@ -171,6 +157,67 @@ async def register_webhook_forever(*, instance_token=None, shutdown_requested=No
         except Exception as exc:
             print(f"Telegram webhook registration failed: {exc}; retrying in 30s.")
         await asyncio.sleep(30)
+
+
+def register_lifecycle_instance(instance_token):
+    """Fence older instances, but never disable announcements on SQLite errors."""
+    try:
+        claim_active_instance(instance_token)
+        print("Lifecycle: active instance registered", flush=True)
+        return instance_token
+    except Exception as exc:
+        print(
+            f"Lifecycle state unavailable ({exc}); "
+            "continuing with best-effort notices without instance fencing.",
+            flush=True,
+        )
+        return None
+
+
+def can_send_lifecycle_notice(instance_token):
+    """Fail open on transient SQLite errors instead of suppressing all notices."""
+    if instance_token is None:
+        return True
+    try:
+        return is_active_instance(instance_token)
+    except Exception as exc:
+        print(
+            f"Lifecycle status check failed ({exc}); attempting notice anyway.",
+            flush=True,
+        )
+        return True
+
+
+async def announce_startup_after_server_ready(
+    bot, *, webhook_ready, shutdown_requested, instance_token,
+    chat_ids=None, wait_seconds=5.0,
+):
+    """Announce once per process; prefer confirmed webhook without requiring it.
+
+    A running bot may still receive commands through Telegram's previously
+    registered webhook even when the new setWebhook call is rejected or the
+    WEBHOOK_PUBLIC_URL setting is invalid.
+    """
+    if not webhook_ready.is_set() and wait_seconds > 0:
+        try:
+            await asyncio.wait_for(webhook_ready.wait(), timeout=wait_seconds)
+        except asyncio.TimeoutError:
+            print(
+                "Startup notice: webhook not yet confirmed; "
+                "attempting announcement because HTTP server is running.",
+                flush=True,
+            )
+
+    if shutdown_requested.is_set():
+        print("Startup notice skipped: shutdown already requested", flush=True)
+        return {"sent": 0, "total": 0}
+
+    return await notify_groups_on_startup(
+        bot,
+        chat_ids=chat_ids,
+        instance_token=instance_token,
+        shutdown_requested=shutdown_requested,
+    )
 
 
 STARTUP_MESSAGE = (
@@ -195,7 +242,7 @@ async def notify_groups_on_startup(bot, chat_ids=None, *, instance_token=None, s
     if shutdown_requested is not None and shutdown_requested.is_set():
         print("Startup notice skipped: shutdown already requested")
         return {"sent": 0, "total": 0}
-    if instance_token is not None and not is_active_instance(instance_token):
+    if not can_send_lifecycle_notice(instance_token):
         print("Startup notice skipped: newer process already active")
         return {"sent": 0, "total": 0}
 
@@ -213,7 +260,7 @@ async def notify_groups_on_startup(bot, chat_ids=None, *, instance_token=None, s
             try:
                 if shutdown_requested is not None and shutdown_requested.is_set():
                     return
-                if instance_token is not None and not is_active_instance(instance_token):
+                if not can_send_lifecycle_notice(instance_token):
                     return
                 await asyncio.wait_for(
                     bot.send_message(
@@ -221,7 +268,7 @@ async def notify_groups_on_startup(bot, chat_ids=None, *, instance_token=None, s
                         STARTUP_MESSAGE,
                         disable_notification=True,
                     ),
-                    timeout=2.5,
+                    timeout=8.0,
                 )
                 sent += 1
             except asyncio.CancelledError:
@@ -230,10 +277,11 @@ async def notify_groups_on_startup(bot, chat_ids=None, *, instance_token=None, s
                 if not handle_unavailable_chat(chat_id, exc):
                     print(f"Startup notice failed for chat {chat_id}: {exc}")
 
+    print(f"Startup notice: {len(ids)} active group(s) targeted", flush=True)
     tasks = [asyncio.create_task(notify_one(chat_id)) for chat_id in ids]
     try:
-        # Nonessential announcement must not delay normal bot operation.
-        _done, pending = await asyncio.wait(tasks, timeout=6.0)
+        # Runs in its own task, so this does not delay serving commands.
+        _done, pending = await asyncio.wait(tasks, timeout=20.0)
         if pending:
             print(f"Startup notice: {len(pending)} group(s) timed out")
     finally:
@@ -265,7 +313,7 @@ async def notify_groups_on_shutdown(bot, chat_ids=None, *, instance_token=None):
         print("Shutdown chat notice disabled by SHUTDOWN_NOTICE_ENABLED")
         return {"sent": 0, "total": 0}
 
-    if instance_token is not None and not is_active_instance(instance_token):
+    if not can_send_lifecycle_notice(instance_token):
         print("Shutdown notice skipped: newer process already active")
         return {"sent": 0, "total": 0}
 
@@ -283,7 +331,7 @@ async def notify_groups_on_shutdown(bot, chat_ids=None, *, instance_token=None):
             try:
                 # Recheck the active token for each chat; a replacement
                 # process may start while an old instance is notifying.
-                if instance_token is not None and not is_active_instance(instance_token):
+                if not can_send_lifecycle_notice(instance_token):
                     return
                 # The bot session middleware retries network errors. Bound each
                 # request so a broken connection cannot stall shutdown.
@@ -325,11 +373,13 @@ async def run():
     # Uvicorn signal handlers are disabled below because asyncio owns shutdown.
     shutdown_requested = asyncio.Event()
     loop = asyncio.get_running_loop()
-    try:
-        loop.add_signal_handler(signal.SIGTERM, shutdown_requested.set)
-        signal_handler_installed = True
-    except (NotImplementedError, RuntimeError, ValueError):
-        signal_handler_installed = False
+    installed_signals = []
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(signum, shutdown_requested.set)
+            installed_signals.append(signum)
+        except (NotImplementedError, RuntimeError, ValueError):
+            print(f"Lifecycle: could not install handler for {signum}", flush=True)
 
     # Важно: инициализируем старые таблицы до новых, без обнуления данных.
     background_tasks = bot_main.initialize_services()
@@ -359,16 +409,24 @@ async def run():
         await web_task
         raise RuntimeError("FastAPI не смог запуститься.")
 
-    webhook_task = asyncio.create_task(
-        register_webhook_forever(
-            instance_token=instance_token,
+    # Fence any older process as soon as the new HTTP server is healthy.
+    # This is intentionally independent of setWebhook, which may fail even
+    # while an already registered Telegram webhook continues to function.
+    instance_token = register_lifecycle_instance(instance_token)
+    webhook_ready = asyncio.Event()
+    webhook_task = asyncio.create_task(register_webhook_forever(webhook_ready))
+    startup_task = asyncio.create_task(
+        announce_startup_after_server_ready(
+            bot_main.bot,
+            webhook_ready=webhook_ready,
             shutdown_requested=shutdown_requested,
+            instance_token=instance_token,
         )
     )
-    print(f"MurrlyBot webhook + Mini App starting on 0.0.0.0:{port}")
+    print(f"MurrlyBot webhook + Mini App starting on 0.0.0.0:{port}", flush=True)
 
     shutdown_task = asyncio.create_task(shutdown_requested.wait())
-    all_tasks = [*background_tasks, exchange_task, webhook_task, web_task, shutdown_task]
+    all_tasks = [*background_tasks, exchange_task, webhook_task, startup_task, web_task, shutdown_task]
     try:
         # Не прекращаем сервис при завершении однократной регистрации webhook.
         # background_tasks[1] восстанавливает сообщения один раз и штатно
@@ -396,6 +454,7 @@ async def run():
         # Only a graceful explicit SIGTERM triggers the notification.
         # Failures, startup errors, and routine task exits do not send it.
         if shutdown_requested.is_set():
+            print("Lifecycle: graceful shutdown signal received", flush=True)
             try:
                 # Give a replacement process a brief chance to register.
                 # This helps prevent a late red shutdown message after
@@ -410,8 +469,8 @@ async def run():
         # Telegram HTTP session must stay open until messages are sent.
         await asyncio.gather(web_task, return_exceptions=True)
         await bot_main.bot.session.close()
-        if signal_handler_installed:
-            loop.remove_signal_handler(signal.SIGTERM)
+        for signum in installed_signals:
+            loop.remove_signal_handler(signum)
 
 
 if __name__ == "__main__":
