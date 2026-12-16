@@ -94,7 +94,10 @@ def format_welcome(mentions: list[str]) -> str:
     people = ", ".join(visible)
     if len(mentions) > max_mentions:
         people += f" и ещё {len(mentions) - max_mentions}"
-    return random.choice(WELCOME_TEMPLATES).format(people=people)
+    return (
+        random.choice(WELCOME_TEMPLATES).format(people=people)
+        + "\n\n📜 <b>Обязательно загляни в правила чата — напиши «Правила».</b>"
+    )
 
 
 def format_farewell(mention: str) -> str:
