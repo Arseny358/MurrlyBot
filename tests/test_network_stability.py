@@ -3,6 +3,7 @@
 Run: python -m unittest discover -s tests -v
 Tests use a temporary SQLite database and a dummy BOT_TOKEN.
 """
+import asyncio
 import os
 import tempfile
 import unittest
@@ -31,6 +32,7 @@ from start import (
     notify_groups_on_shutdown, SHUTDOWN_MESSAGE,
     notify_groups_on_startup, STARTUP_MESSAGE,
 )
+from bot_lifecycle import init_lifecycle_db, claim_active_instance, is_active_instance
 from greetings import (
     init_greetings_db, get_greeting_settings, set_greeting_enabled,
     format_welcome, format_farewell,
@@ -155,7 +157,123 @@ class StartupNotificationTests(unittest.IsolatedAsyncioTestCase):
              patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
             await register_webhook_forever()
         self.assertEqual(bot.calls, 1)
-        notify.assert_awaited_once_with(bot)
+        notify.assert_awaited_once_with(
+            bot, instance_token=None, shutdown_requested=None
+        )
+
+
+class LifecycleCoordinationTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        init_honey_db()
+        init_lifecycle_db()
+
+    def test_new_process_supersedes_old_instance(self):
+        claim_active_instance("instance-old")
+        self.assertTrue(is_active_instance("instance-old"))
+        claim_active_instance("instance-new")
+        self.assertTrue(is_active_instance("instance-new"))
+        self.assertFalse(is_active_instance("instance-old"))
+
+    async def test_superseded_process_cannot_send_shutdown_after_new_startup(self):
+        class FakeBot:
+            def __init__(self):
+                self.messages = []
+
+            async def send_message(self, chat_id, text, **kwargs):
+                self.messages.append(text)
+
+        bot = FakeBot()
+        claim_active_instance("instance-old-late")
+        claim_active_instance("instance-new-late")
+        with patch.dict(os.environ, {"SHUTDOWN_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_shutdown(
+                bot, chat_ids=[-100900000061],
+                instance_token="instance-old-late",
+            )
+        self.assertEqual(result, {"sent": 0, "total": 0})
+        self.assertEqual(bot.messages, [])
+        with patch.dict(os.environ, {"STARTUP_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_startup(
+                bot, chat_ids=[-100900000061],
+                instance_token="instance-new-late",
+            )
+        self.assertEqual(result, {"sent": 1, "total": 1})
+        self.assertEqual(bot.messages, [STARTUP_MESSAGE])
+
+    async def test_old_startup_cannot_send_after_new_instance_takes_over(self):
+        class FakeBot:
+            async def send_message(self, chat_id, text, **kwargs):
+                raise AssertionError("Old startup must not send")
+
+        claim_active_instance("instance-new-start")
+        with patch.dict(os.environ, {"STARTUP_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_startup(
+                FakeBot(),
+                chat_ids=[-100900000062],
+                instance_token="instance-old-start",
+            )
+        self.assertEqual(result, {"sent": 0, "total": 0})
+
+    async def test_current_instance_can_announce_shutdown(self):
+        class FakeBot:
+            def __init__(self):
+                self.messages = []
+
+            async def send_message(self, chat_id, text, **kwargs):
+                self.messages.append(text)
+
+        bot = FakeBot()
+        claim_active_instance("instance-live-shutdown")
+        with patch.dict(os.environ, {"SHUTDOWN_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_shutdown(
+                bot, chat_ids=[-100900000063],
+                instance_token="instance-live-shutdown",
+            )
+        self.assertEqual(result, {"sent": 1, "total": 1})
+        self.assertEqual(bot.messages, [SHUTDOWN_MESSAGE])
+
+    async def test_shutdown_requested_during_webhook_setup_skips_startup(self):
+        class FakeBot:
+            async def set_webhook(self, **kwargs):
+                return True
+
+        bot = FakeBot()
+        stop = asyncio.Event()
+        stop.set()
+        with patch("start.bot_main.bot", bot), \
+             patch("start.claim_active_instance") as claim, \
+             patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify, \
+             patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
+            await register_webhook_forever(
+                instance_token="instance-not-starting", shutdown_requested=stop
+            )
+        claim.assert_not_called()
+        notify.assert_not_awaited()
+
+    async def test_webhook_claims_current_instance_before_start_notice(self):
+        class FakeBot:
+            async def set_webhook(self, **kwargs):
+                return True
+
+        bot = FakeBot()
+        events = []
+        def claim(token):
+            events.append(("claim", token))
+
+        async def notify(_bot, **kwargs):
+            events.append(("notice", kwargs["instance_token"]))
+
+        with patch("start.bot_main.bot", bot), \
+             patch("start.claim_active_instance", side_effect=claim), \
+             patch("start.notify_groups_on_startup", side_effect=notify), \
+             patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
+            await register_webhook_forever(instance_token="instance-healthy")
+        self.assertEqual(events, [
+            ("claim", "instance-healthy"),
+            ("notice", "instance-healthy"),
+        ])
 
 
 class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
