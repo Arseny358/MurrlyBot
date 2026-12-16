@@ -7,6 +7,8 @@ import os
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
+from aiogram.enums import ChatType
 
 _TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["DATA_DIR"] = _TEMP_DIR.name
@@ -25,6 +27,7 @@ from honey import (
     register_chat,
 )
 from start import get_webhook_url, notify_groups_on_shutdown, SHUTDOWN_MESSAGE
+from main import bot_membership_changed
 
 
 class NetworkStabilityTests(unittest.TestCase):
@@ -115,6 +118,50 @@ class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
             result = await notify_groups_on_shutdown(FakeBot(), chat_ids=[chat_id])
         self.assertEqual(result["sent"], 0)
         self.assertNotIn(chat_id, get_registered_chats())
+
+
+class GroupRejoinTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        init_honey_db()
+
+    async def test_first_add_to_new_group(self):
+        # Fresh group with no existing chat row, as in the reported error.
+        chat_id = -100900000022
+        self.assertNotIn(chat_id, get_registered_chats())
+        event = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, type="supergroup", title="Brand new group"),
+            new_chat_member=SimpleNamespace(status="administrator"),
+        )
+        await bot_membership_changed(event)
+        self.assertIn(chat_id, get_registered_chats())
+
+    async def test_bot_rejoins_with_string_chat_type(self):
+        # Telegram/aiogram can supply a bare string; this raised AttributeError
+        # on event.chat.type.value before the fix.
+        chat_id = -100900000020
+        register_chat(chat_id, "supergroup", "Before removal")
+        deactivate_chat(chat_id)
+        self.assertNotIn(chat_id, get_registered_chats())
+
+        event = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, type="supergroup", title="After rejoin"),
+            new_chat_member=SimpleNamespace(status="member"),
+        )
+        await bot_membership_changed(event)
+        self.assertIn(chat_id, get_registered_chats())
+
+    async def test_bot_rejoins_with_enum_chat_type(self):
+        chat_id = -100900000021
+        register_chat(chat_id, "supergroup", "Before removal")
+        deactivate_chat(chat_id)
+        event = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, type=ChatType.SUPERGROUP, title="After rejoin"),
+            new_chat_member=SimpleNamespace(status="administrator"),
+        )
+        await bot_membership_changed(event)
+        self.assertIn(chat_id, get_registered_chats())
 
 
 if __name__ == "__main__":
