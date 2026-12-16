@@ -26,7 +26,11 @@ from honey import (
     is_message_not_modified,
     register_chat,
 )
-from start import get_webhook_url, notify_groups_on_shutdown, SHUTDOWN_MESSAGE
+from start import (
+    get_webhook_url, register_webhook_forever,
+    notify_groups_on_shutdown, SHUTDOWN_MESSAGE,
+    notify_groups_on_startup, STARTUP_MESSAGE,
+)
 from greetings import (
     init_greetings_db, get_greeting_settings, set_greeting_enabled,
     format_welcome, format_farewell,
@@ -83,6 +87,75 @@ class NetworkStabilityTests(unittest.TestCase):
         with patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "http://example.org"}):
             with self.assertRaises(ValueError):
                 get_webhook_url()
+
+
+class StartupNotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_notice_sent_to_active_chats(self):
+        class FakeBot:
+            def __init__(self):
+                self.messages = []
+
+            async def send_message(self, chat_id, text, **kwargs):
+                self.messages.append((chat_id, text, kwargs))
+
+        bot = FakeBot()
+        with patch.dict(os.environ, {"STARTUP_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_startup(
+                bot, chat_ids=[-100900000051, -100900000052]
+            )
+        self.assertEqual(result, {"sent": 2, "total": 2})
+        self.assertEqual(
+            {m[0] for m in bot.messages},
+            {-100900000051, -100900000052},
+        )
+        self.assertTrue(all(m[1] == STARTUP_MESSAGE for m in bot.messages))
+        self.assertTrue(all(m[2]["disable_notification"] for m in bot.messages))
+
+    async def test_notice_can_be_disabled(self):
+        class FakeBot:
+            async def send_message(self, chat_id, text, **kwargs):
+                raise AssertionError("Startup message should be disabled")
+
+        with patch.dict(os.environ, {"STARTUP_NOTICE_ENABLED": "0"}):
+            result = await notify_groups_on_startup(
+                FakeBot(), chat_ids=[-100900000053]
+            )
+        self.assertEqual(result, {"sent": 0, "total": 0})
+
+    async def test_unavailable_group_removed(self):
+        chat_id = -100900000054
+        register_chat(chat_id, "supergroup", "test")
+
+        class FakeBot:
+            async def send_message(self, chat_id, text, **kwargs):
+                raise TelegramForbiddenError(
+                    method=SendMessage(chat_id=chat_id, text=text),
+                    message="Forbidden: bot was kicked from the supergroup chat",
+                )
+
+        with patch.dict(os.environ, {"STARTUP_NOTICE_ENABLED": "1"}):
+            result = await notify_groups_on_startup(
+                FakeBot(), chat_ids=[chat_id]
+            )
+        self.assertEqual(result, {"sent": 0, "total": 1})
+        self.assertNotIn(chat_id, get_registered_chats())
+
+    async def test_sent_only_after_webhook_registration_succeeds(self):
+        class FakeBot:
+            def __init__(self):
+                self.calls = 0
+
+            async def set_webhook(self, **kwargs):
+                self.calls += 1
+                return True
+
+        bot = FakeBot()
+        with patch("start.bot_main.bot", bot), \
+             patch("start.notify_groups_on_startup", new_callable=AsyncMock) as notify, \
+             patch.dict(os.environ, {"WEBHOOK_PUBLIC_URL": "https://example.org"}):
+            await register_webhook_forever()
+        self.assertEqual(bot.calls, 1)
+        notify.assert_awaited_once_with(bot)
 
 
 class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
