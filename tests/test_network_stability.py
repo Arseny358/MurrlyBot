@@ -6,7 +6,7 @@ Tests use a temporary SQLite database and a dummy BOT_TOKEN.
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 from types import SimpleNamespace
 from aiogram.enums import ChatType
 
@@ -27,7 +27,14 @@ from honey import (
     register_chat,
 )
 from start import get_webhook_url, notify_groups_on_shutdown, SHUTDOWN_MESSAGE
-from main import bot_membership_changed
+from greetings import (
+    init_greetings_db, get_greeting_settings, set_greeting_enabled,
+    format_welcome, format_farewell,
+)
+from main import (
+    bot_membership_changed, new_chat_members_handler,
+    left_chat_member_handler, cmd_greetings,
+)
 
 
 class NetworkStabilityTests(unittest.TestCase):
@@ -162,6 +169,140 @@ class GroupRejoinTests(unittest.IsolatedAsyncioTestCase):
         )
         await bot_membership_changed(event)
         self.assertIn(chat_id, get_registered_chats())
+
+
+class GroupGreetingsTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        init_honey_db()
+        init_greetings_db()
+
+    def test_settings_are_independent_per_group_and_persistent(self):
+        chat_one, chat_two = -100900000031, -100900000032
+        self.assertEqual(
+            get_greeting_settings(chat_one), {"welcome": True, "goodbye": True}
+        )
+        set_greeting_enabled(chat_one, "welcome", False)
+        self.assertEqual(
+            get_greeting_settings(chat_one), {"welcome": False, "goodbye": True}
+        )
+        self.assertEqual(
+            get_greeting_settings(chat_two), {"welcome": True, "goodbye": True}
+        )
+        set_greeting_enabled(chat_one, "goodbye", False)
+        self.assertEqual(
+            get_greeting_settings(chat_one), {"welcome": False, "goodbye": False}
+        )
+
+    def test_bulk_welcome_and_farewell_formatting(self):
+        with patch("greetings.random.choice", side_effect=lambda seq: seq[0]):
+            text = format_welcome([f"<b>User{i}</b>" for i in range(12)])
+            farewell = format_farewell("<b>Test</b>")
+        self.assertIn("User0", text)
+        self.assertIn("и ещё 4", text)
+        self.assertNotIn("User8", text)
+        self.assertIn("<b>Test</b>", farewell)
+
+    async def test_welcome_is_sent_once_to_humans_with_escaped_names(self):
+        chat_id = -100900000033
+        person_one = SimpleNamespace(
+            id=1000331, full_name="Пчёлка <Кот>", is_bot=False
+        )
+        person_two = SimpleNamespace(
+            id=1000332, full_name="Bee & Me", is_bot=False
+        )
+        added_bot = SimpleNamespace(
+            id=1000333, full_name="Test Bot", is_bot=True
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(
+                id=chat_id, type="supergroup", title="Our hive"
+            ),
+            new_chat_members=[person_one, person_two, added_bot],
+            answer=AsyncMock(),
+        )
+        with patch("main.remember_group_chat", new_callable=AsyncMock), \
+             patch("main.upsert_user") as upsert, \
+             patch("main.record_member_join") as record:
+            await new_chat_members_handler(message)
+        self.assertEqual(upsert.call_count, 2)
+        self.assertEqual(record.call_count, 2)
+        message.answer.assert_awaited_once()
+        greeting_text = message.answer.call_args.args[0]
+        self.assertIn("Пчёлка &lt;Кот&gt;", greeting_text)
+        self.assertIn("Bee &amp; Me", greeting_text)
+        self.assertNotIn("Test Bot", greeting_text)
+        self.assertTrue(message.answer.call_args.kwargs["disable_notification"])
+
+    async def test_disable_welcome_does_not_disable_join_statistics(self):
+        chat_id = -100900000034
+        set_greeting_enabled(chat_id, "welcome", False)
+        person = SimpleNamespace(id=1000341, full_name="User", is_bot=False)
+        message = SimpleNamespace(
+            chat=SimpleNamespace(
+                id=chat_id, type="supergroup", title="Our hive"
+            ),
+            new_chat_members=[person],
+            answer=AsyncMock(),
+        )
+        with patch("main.remember_group_chat", new_callable=AsyncMock), \
+             patch("main.upsert_user") as upsert, \
+             patch("main.record_member_join") as record:
+            await new_chat_members_handler(message)
+        message.answer.assert_not_awaited()
+        upsert.assert_called_once()
+        record.assert_called_once()
+
+    async def test_farewell_only_to_human_and_no_profile_deletion(self):
+        chat_id = -100900000035
+        person = SimpleNamespace(
+            id=1000351, full_name="Уходящий & кот", is_bot=False
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, type="supergroup"),
+            left_chat_member=person,
+            answer=AsyncMock(),
+        )
+        await left_chat_member_handler(message)
+        message.answer.assert_awaited_once()
+        self.assertIn("Уходящий &amp; кот", message.answer.call_args.args[0])
+
+        message.answer.reset_mock()
+        message.left_chat_member = SimpleNamespace(
+            id=1000352, full_name="A bot", is_bot=True
+        )
+        await left_chat_member_handler(message)
+        message.answer.assert_not_awaited()
+        set_greeting_enabled(chat_id, "goodbye", False)
+        message.left_chat_member = person
+        await left_chat_member_handler(message)
+        message.answer.assert_not_awaited()
+
+    async def test_only_admin_can_change_group_settings(self):
+        chat_id = -100900000036
+        member_lookup = AsyncMock(
+            return_value=SimpleNamespace(status="member")
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, type="supergroup"),
+            sender_chat=None,
+            from_user=SimpleNamespace(id=1000361),
+            bot=SimpleNamespace(get_chat_member=member_lookup),
+            text="/greetings off",
+            answer=AsyncMock(),
+        )
+        with patch("main.remember_group_chat", new_callable=AsyncMock):
+            await cmd_greetings(message)
+        self.assertEqual(
+            get_greeting_settings(chat_id), {"welcome": True, "goodbye": True}
+        )
+        member_lookup.return_value = SimpleNamespace(status="administrator")
+        with patch("main.remember_group_chat", new_callable=AsyncMock):
+            await cmd_greetings(message)
+        self.assertEqual(
+            get_greeting_settings(chat_id), {"welcome": False, "goodbye": False}
+        )
 
 
 if __name__ == "__main__":
