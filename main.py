@@ -94,6 +94,13 @@ from marriage import (
 )
 
 from config import init_config_db, get_int, get_setting
+from greetings import (
+    init_greetings_db,
+    get_greeting_settings,
+    set_greeting_enabled,
+    format_welcome,
+    format_farewell,
+)
 from vip import init_vip_db, get_vip_status, purchase_vip, vip_keyboard
 from backup import backup_scheduler
 from admin_panel import register_admin_handlers
@@ -640,7 +647,8 @@ async def cmd_start(message: Message):
         "🎀 <code>подарки</code> — твоя коллекция подарков\n"
         "💝 <code>подарить</code> — ответом на сообщение получателя\n"
         "👤 <code>анкета</code> — твоя анкета или анкета пользователя через reply\n"
-        "📜 <code>правила</code> — правила чата"
+        "📜 <code>правила</code> — правила чата\n"
+        "👋 <code>/greetings</code> — настройки приветствий в группе"
     )
 
 
@@ -689,6 +697,73 @@ async def bot_membership_changed(event: ChatMemberUpdated):
         register_chat(event.chat.id, str(chat_type), event.chat.title or "")
 
 
+async def _can_manage_group_greetings(message: Message) -> bool:
+    """Only group administrators may change welcome/farewell settings."""
+    sender_chat = getattr(message, "sender_chat", None)
+    if sender_chat and sender_chat.id == message.chat.id:
+        # Anonymous administrator messages are posted on behalf of the group.
+        return True
+    if not message.from_user:
+        return False
+    try:
+        membership = await message.bot.get_chat_member(
+            message.chat.id, message.from_user.id
+        )
+        return membership.status in {
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.CREATOR,
+        }
+    except Exception as exc:
+        print(f"Greetings: could not check admin rights in {message.chat.id}: {exc}")
+        return False
+
+
+@dp.message(Command("greetings"))
+async def cmd_greetings(message: Message):
+    """Chat admin toggles: /greetings on|off|welcome on|goodbye off."""
+    if message.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        await message.answer("👋 Настройки приветствий доступны только в групповых чатах.")
+        return
+
+    await remember_group_chat(message)
+    args = [part.lower() for part in (message.text or "").split()[1:]]
+    kinds = []
+    enabled = None
+    if len(args) == 1 and args[0] in {"on", "off"}:
+        kinds = ["welcome", "goodbye"]
+        enabled = args[0] == "on"
+    elif (
+        len(args) == 2
+        and args[0] in {"welcome", "goodbye"}
+        and args[1] in {"on", "off"}
+    ):
+        kinds = [args[0]]
+        enabled = args[1] == "on"
+
+    if kinds:
+        if not await _can_manage_group_greetings(message):
+            await message.answer("🔒 Менять приветствия могут только администраторы группы.")
+            return
+        for kind in kinds:
+            set_greeting_enabled(message.chat.id, kind, enabled)
+
+    settings = get_greeting_settings(message.chat.id)
+    welcome_label = "✅ включено" if settings["welcome"] else "❌ выключено"
+    goodbye_label = "✅ включено" if settings["goodbye"] else "❌ выключено"
+    await message.answer(
+        "🐝 <b>Приветствия MurrlyBot</b>\n\n"
+        f"👋 При входе: {welcome_label}\n"
+        f"🍂 При выходе: {goodbye_label}\n\n"
+        "Команды для администраторов:\n"
+        "<code>/greetings on</code> — включить оба\n"
+        "<code>/greetings off</code> — отключить оба\n"
+        "<code>/greetings welcome on</code> — включить приветствия\n"
+        "<code>/greetings welcome off</code> — отключить приветствия\n"
+        "<code>/greetings goodbye on</code> — включить прощания\n"
+        "<code>/greetings goodbye off</code> — отключить прощания"
+    )
+
+
 @dp.message(F.new_chat_members)
 async def new_chat_members_handler(message: Message):
     if message.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
@@ -696,11 +771,44 @@ async def new_chat_members_handler(message: Message):
 
     await remember_group_chat(message)
 
+    people = []
     for member in message.new_chat_members or []:
         if member.is_bot:
             continue
         upsert_user(member.id, member.full_name)
         record_member_join(message.chat.id, member.id)
+        people.append(mention(member))
+
+    # One message per join event even if several people joined together.
+    if people and get_greeting_settings(message.chat.id)["welcome"]:
+        try:
+            await message.answer(
+                format_welcome(people),
+                disable_notification=True,
+            )
+        except Exception as exc:
+            # Missing chat send permission must not break membership statistics.
+            print(f"Greetings: could not welcome members in {message.chat.id}: {exc}")
+
+
+@dp.message(F.left_chat_member)
+async def left_chat_member_handler(message: Message):
+    """Farewell only for human members; never delete their saved statistics."""
+    if message.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        return
+
+    member = message.left_chat_member
+    if not member or member.is_bot:
+        return
+
+    if get_greeting_settings(message.chat.id)["goodbye"]:
+        try:
+            await message.answer(
+                format_farewell(mention(member)),
+                disable_notification=True,
+            )
+        except Exception as exc:
+            print(f"Greetings: could not send farewell in {message.chat.id}: {exc}")
 
 
 @dp.message(
@@ -1988,6 +2096,7 @@ def initialize_services():
     init_db()
     init_config_db()
     init_honey_db()
+    init_greetings_db()
     init_marriage_db()
     init_vip_db()
     init_farm_db()
