@@ -121,6 +121,11 @@ class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupRejoinTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        init_honey_db()
+
     async def test_first_add_to_new_group(self):
         # Fresh group with no existing chat row, as in the reported error.
         chat_id = -100900000022
