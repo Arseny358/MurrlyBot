@@ -121,6 +121,17 @@ class ShutdownNotificationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupRejoinTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_add_to_new_group(self):
+        # Fresh group with no existing chat row, as in the reported error.
+        chat_id = -100900000022
+        self.assertNotIn(chat_id, get_registered_chats())
+        event = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, type="supergroup", title="Brand new group"),
+            new_chat_member=SimpleNamespace(status="administrator"),
+        )
+        await bot_membership_changed(event)
+        self.assertIn(chat_id, get_registered_chats())
+
     async def test_bot_rejoins_with_string_chat_type(self):
         # Telegram/aiogram can supply a bare string; this raised AttributeError
         # on event.chat.type.value before the fix.
