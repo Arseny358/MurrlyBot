@@ -1,4 +1,6 @@
 // The server owns the calendar and reward ledger. One bulb per collected day.
+let winterLinkPending = globalThis.Telegram?.WebApp?.initDataUnsafe?.start_param === 'winter27'
+  || new URLSearchParams(globalThis.location?.search).get('tgWebAppStartParam') === 'winter27';
 let winterBusy = false;
 let winterRequest = 0;
 
@@ -186,6 +188,10 @@ function bindWinter(flash) {
   drawWinter(flash);
   wrap.prepend(kitten);
   btn.onclick=()=>syncWinter(true);
+  if (winterLinkPending) {
+    winterLinkPending = false;
+    btn.closest('.winter27').scrollIntoView({block:'center'});
+  }
 }
 
 async function syncWinter(claim=false) {

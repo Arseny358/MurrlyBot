@@ -2,6 +2,11 @@
 import asyncio
 from datetime import datetime, timedelta
 
+from pathlib import Path
+
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+
 from config import bot_now
 from database import connect
 from honey import get_registered_chats, handle_unavailable_chat
@@ -135,13 +140,48 @@ def _reserve(chat_id):
         """, (chat_id, (now + timedelta(minutes=2)).isoformat(), now.isoformat())).rowcount == 1
 
 
+CARD = Path(__file__).with_name("winter27.mp4")
+
+
+async def _event_keyboard(bot):
+    try:
+        username = (await asyncio.wait_for(bot.me(), timeout=6)).username
+    except Exception as exc:
+        print(f"Winter27: button unavailable {type(exc).__name__}", flush=True)
+        return None
+    if username:
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="🎄 Открыть Зимний улей", url=f"https://t.me/{username}?startapp=winter27",
+        )]])
+
+
+async def _greet(bot, chat_id, keyboard):
+    if CARD.is_file():
+        try:
+            return await bot.send_animation(
+                chat_id, animation=FSInputFile(CARD), caption=GREETING, reply_markup=keyboard,
+            )
+        except (TelegramBadRequest, TelegramForbiddenError) as exc:
+            # Retry text only on a definite rejection, never after an ambiguous timeout.
+            if not any(reason in str(exc).lower() for reason in (
+                "send_gifs_forbidden", "send_media_forbidden", "send_videos_forbidden",
+                "not enough rights to send", "can't send animations", "can't send gifs",
+                "not allowed to send", "animation_invalid", "video_content_type_invalid",
+            )):
+                raise
+            print("Winter27: animation rejected, using text", flush=True)
+    return await bot.send_message(chat_id, GREETING, reply_markup=keyboard)
+
+
 async def announce(bot):
     chats = get_registered_chats()
+    keyboard = await _event_keyboard(bot) if chats else None
+
     async def deliver(chat_id):
         if not _reserve(chat_id):
             return
         try:
-            await asyncio.wait_for(bot.send_message(chat_id, GREETING), timeout=30)
+            await asyncio.wait_for(_greet(bot, chat_id, keyboard), timeout=30)
         except Exception as exc:
             print(f"Winter27: send failed {type(exc).__name__}", flush=True)
             if not handle_unavailable_chat(chat_id, exc):

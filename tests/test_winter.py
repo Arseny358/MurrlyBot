@@ -40,6 +40,33 @@ class WinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(honey.get_wallet(1)["balance"], 148)
         self.assertEqual(honey.get_wallet(2)["balance"], 3)
 
+    async def test_greeting_and_group_link(self):
+        honey.register_chat(-1, "group")
+        bot = AsyncMock()
+        bot.me.return_value.username = "ExampleBot"
+        await winter.announce(bot)
+        payload = bot.send_animation.await_args.kwargs
+        self.assertEqual(payload["caption"], winter.GREETING)
+        self.assertLess(len(winter.GREETING), 1024)
+        self.assertEqual(Path(payload["animation"].path).read_bytes()[4:8], b"ftyp")
+        button = payload["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.url, "https://t.me/ExampleBot?startapp=winter27")
+        bot.send_message.assert_not_awaited()
+
+    async def test_animation_forbidden_keeps_button(self):
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import SendAnimation
+        honey.register_chat(-1, "group")
+        bot = AsyncMock()
+        bot.me.return_value.username = "ExampleBot"
+        bot.send_animation.side_effect = TelegramBadRequest(
+            method=SendAnimation(chat_id=-1, animation="id"), message="CHAT_SEND_GIFS_FORBIDDEN")
+        await winter.announce(bot)
+        await winter.announce(bot)
+        bot.send_message.assert_awaited_once_with(
+            -1, winter.GREETING, reply_markup=bot.send_animation.await_args.kwargs["reply_markup"])
+        bot.send_animation.assert_awaited_once()
+
     async def test_parallel_claims(self):
         await asyncio.gather(*(asyncio.to_thread(winter.open_present, 7) for _ in range(5)))
         self.assertEqual(honey.get_wallet(7)["balance"], 3)
@@ -51,20 +78,21 @@ class WinterTests(unittest.IsolatedAsyncioTestCase):
         bot = AsyncMock()
         await asyncio.gather(winter.scheduler(bot), winter.scheduler(bot))
         await winter.scheduler(bot)
-        self.assertCountEqual([c.args[0] for c in bot.send_message.await_args_list], [-1, -2])
+        self.assertCountEqual([c.args[0] for c in bot.send_animation.await_args_list], [-1, -2])
 
     async def test_recover_after_failure_and_stop_january_second(self):
         honey.register_chat(-1, "group")
         bot = AsyncMock()
-        bot.send_message.side_effect = [TimeoutError(), None]
+        bot.send_animation.side_effect = [TimeoutError(), None]
         self.assertEqual(await winter.announce(bot), 1)
+        bot.send_message.assert_not_awaited()
         self.clock.return_value += timedelta(minutes=3)
         await winter.scheduler(bot)
-        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertEqual(bot.send_animation.await_count, 2)
         honey.register_chat(-2, "group")
         self.clock.return_value = winter.ANNOUNCE_UNTIL
         await winter.scheduler(bot)
-        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertEqual(bot.send_animation.await_count, 2)
 
     def test_miniapp_and_chat_share_gifts_and_badges(self):
         from miniapp_server import api_winter, api_winter_claim
