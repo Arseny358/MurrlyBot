@@ -87,3 +87,33 @@ class WinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(closed["added"])
         self.assertFalse(closed["winter"]["active"])
         self.assertEqual(closed["winter"]["badges"][0]["name"], winter.BADGES[1])
+
+    def test_perfect_january_title_is_permanent_and_shared(self):
+        from miniapp_server import api_winter_claim
+        for day in range(30):
+            self.clock.return_value = winter.START + timedelta(days=day)
+            winter.open_present(42)
+            api_winter_claim({"id": 43})
+        self.assertEqual(winter.status(42)["next"]["goal"], 31)
+        self.assertEqual(len(winter.badges(42)), 3)
+        self.clock.return_value = winter.END - timedelta(seconds=1)
+        self.assertIn("Твой титул навсегда", winter.open_present(42))
+        self.assertTrue(api_winter_claim({"id": 43})["added"])
+        self.assertFalse(api_winter_claim({"id": 42})["added"])
+        self.clock.return_value = winter.END
+        for uid in (42, 43):
+            self.assertIn(winter.PERFECT_TITLE, winter.badges(uid)[-1])
+            self.assertEqual(winter.status(uid)["badges"][-1]["goal"], 31)
+            self.assertIsNone(winter.status(uid)["next"])
+            self.assertEqual(honey.get_wallet(uid)["balance"], 93)
+
+    def test_one_missed_day_cannot_be_made_up(self):
+        for day in range(31):
+            if day != 12:
+                self.clock.return_value = winter.START + timedelta(days=day)
+                winter.open_present(99)
+        winter.open_present(99)
+        self.clock.return_value = winter.END
+        self.assertIsNone(winter.open_present(99))
+        self.assertEqual(winter.status(99)["lights"], 30)
+        self.assertEqual(len(winter.badges(99)), 3)
