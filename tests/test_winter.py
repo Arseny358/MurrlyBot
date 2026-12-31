@@ -65,3 +65,25 @@ class WinterTests(unittest.IsolatedAsyncioTestCase):
         self.clock.return_value = winter.ANNOUNCE_UNTIL
         await winter.scheduler(bot)
         self.assertEqual(bot.send_message.await_count, 2)
+
+    def test_miniapp_and_chat_share_gifts_and_badges(self):
+        from miniapp_server import api_winter, api_winter_claim
+        user = {"id": 13}
+        self.assertFalse(api_winter(user)["winter"]["claimed"])
+        first = api_winter_claim(user)
+        self.assertTrue(first["added"])
+        self.assertEqual(first["wallet"]["balance"], 3)
+        self.assertIn("уже открыт", winter.open_present(13))
+        self.clock.return_value += timedelta(days=1)
+        self.assertFalse(api_winter(user)["winter"]["claimed"])
+        winter.open_present(13)
+        second = api_winter_claim(user)
+        self.assertFalse(second["added"])
+        self.assertEqual(second["winter"]["lights"], 2)
+        self.assertEqual(second["wallet"]["balance"], 6)
+        self.assertEqual(api_winter({"id": 14})["winter"]["lights"], 0)
+        self.clock.return_value = winter.END
+        closed = api_winter_claim(user)
+        self.assertFalse(closed["added"])
+        self.assertFalse(closed["winter"]["active"])
+        self.assertEqual(closed["winter"]["badges"][0]["name"], winter.BADGES[1])
