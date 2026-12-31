@@ -16,6 +16,7 @@ from aiogram.methods import SendMessage
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
+import winter
 from rp_actions import ACTIONS, ALIASES
 from database import (
     init_db,
@@ -424,6 +425,9 @@ def profile_card_text(
     ]
 
     if user_id is not None:
+        earned = winter.badges(user_id)
+        if earned:
+            lines.extend(["", "🎄 <b>Зимний улей · 2027</b>", *earned])
         vip = get_vip_status(user_id)
         if vip.get("active"):
             try:
@@ -621,6 +625,19 @@ async def remember_group_chat(message: Message):
         )
 
 
+@dp.message(Command("winter"))
+@dp.message(F.text.func(lambda value: bool(value) and normalize(value) in {"елка", "зимний улей"}))
+async def winter_present(message: Message):
+    user = message.from_user
+    if not user or user.is_bot or message.sender_chat or not winter.active():
+        return
+    upsert_user(user.id, user.full_name)
+    await remember_group_chat(message)
+    result = winter.open_present(user.id)
+    if result:
+        await message.reply(f"{mention(user)}\n{result}", disable_notification=True)
+
+
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
     upsert_user(message.from_user.id, message.from_user.full_name)
@@ -649,6 +666,7 @@ async def cmd_start(message: Message):
         "👤 <code>анкета</code> — твоя анкета или анкета пользователя через reply\n"
         "📜 <code>правила</code> — правила чата\n"
         "👋 <code>/greetings</code> — настройки приветствий в группе"
+        + ("\n🎄 /winter — открыть подарок «Зимнего улья»" if winter.active() else "")
     )
 
 
@@ -2096,6 +2114,7 @@ def initialize_services():
     init_db()
     init_config_db()
     init_honey_db()
+    winter.init_winter_db()
     init_greetings_db()
     init_marriage_db()
     init_vip_db()
