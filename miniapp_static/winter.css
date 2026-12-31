@@ -8,5 +8,10 @@
 .w27-info div{color:#afd3d5;margin-top:14px;font-size:12px}
 #w27-gift{grid-column:1/-1;border:0;border-radius:14px;padding:13px 6px;margin-top:12px;font-size:15px;font-weight:700;background:linear-gradient(115deg,#ffe499,#ffb541);color:#32220f;min-height:46px}
 #w27-gift:disabled{background:#ffffff12;color:#c2e9e5;opacity:1;cursor:default}
-.w27-spark{position:absolute;width:14px;height:14px;border-radius:50%;pointer-events:none;background:#fffbd4;box-shadow:0 0 10px 6px #ffda73;animation:w27-on 1.25s ease-out forwards}
-@keyframes w27-on{0%{transform:translate(-50%,-50%) scale(.1)}35%{transform:translate(-50%,-50%) scale(1.7)}100%{transform:translate(-50%,-50%) scale(2.6);opacity:0}}
+.w27-tree{border:0;padding:0;background:transparent;touch-action:manipulation}
+.w27-tree:focus-visible{outline:2px solid #ffdc89;border-radius:16px}
+.w27-tree canvas{position:relative;pointer-events:none}
+.w27-tree .w27-kitten{position:absolute;inset:0}
+.w27-glow,.w27-spark{pointer-events:none;position:absolute;border-radius:50%;opacity:0}
+.w27-glow{width:12px;height:12px;margin:-6px;background:#fffbe8;box-shadow:0 0 7px 4px currentColor,0 0 22px 9px currentColor}
+.w27-spark{width:9px;height:9px;margin:-4.5px;background:#fff1ac;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%)}
