@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from aiogram.types import Update
 
+import winter
 from backup import create_backup_archive
 from config import (
     DEFAULT_CONFIG,
@@ -82,6 +83,9 @@ async def miniapp_no_cache(request, call_next):
     response = await call_next(request)
     if (
         request.url.path in {
+            "/",
+            "/index.html",
+            "/app.js",
             "/economy-v2",
             "/economy-v2/",
             "/index-economy-v2.html",
@@ -304,6 +308,7 @@ def _bootstrap_payload(user: dict):
 
     return {
         "user": user,
+        "winter": winter.status(user_id),
         "wallet": wallet,
         "farm": details["farm"],
         "farm_extra": {
@@ -373,6 +378,18 @@ def api_bootstrap(user=Depends(current_user)):
 
 
 # -------------------- FARM --------------------
+
+@app.get("/api/winter")
+def api_winter(user=Depends(current_user)):
+    uid = int(user["id"])
+    return {"winter": winter.status(uid), "wallet": get_wallet(uid)}
+
+
+@app.post("/api/winter/claim")
+def api_winter_claim(user=Depends(current_user)):
+    result = winter.claim(int(user["id"]))
+    return {**api_winter(user), "added": bool(result and result["added"])}
+
 
 @app.get("/api/farm")
 def api_farm(user=Depends(current_user)):
