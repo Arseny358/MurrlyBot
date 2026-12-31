@@ -10,6 +10,7 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import main as bot_main
+import winter
 from daily_tasks import init_daily_tasks_db
 from exchange import init_exchange_db, market_scheduler
 from honey import get_registered_chats, handle_unavailable_chat
@@ -426,7 +427,9 @@ async def run():
     print(f"MurrlyBot webhook + Mini App starting on 0.0.0.0:{port}", flush=True)
 
     shutdown_task = asyncio.create_task(shutdown_requested.wait())
-    all_tasks = [*background_tasks, exchange_task, webhook_task, startup_task, web_task, shutdown_task]
+    # A completed holiday broadcast must never stop the webhook server.
+    winter_task = asyncio.create_task(winter.scheduler(bot_main.bot))
+    all_tasks = [winter_task, *background_tasks, exchange_task, webhook_task, startup_task, web_task, shutdown_task]
     try:
         # Не прекращаем сервис при завершении однократной регистрации webhook.
         # background_tasks[1] восстанавливает сообщения один раз и штатно
