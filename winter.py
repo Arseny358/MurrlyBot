@@ -9,7 +9,9 @@ from honey import get_registered_chats, handle_unavailable_chat
 START = datetime(2027, 1, 1)
 END = datetime(2027, 2, 1)
 ANNOUNCE_UNTIL = START + timedelta(days=1)
-BADGES = {1: "❄️ Первая снежинка", 7: "🐝 Снежная пчёлка", 15: "👑 Хранитель улья"}
+PERFECT_TITLE = "🌟 Хранитель всех огней"
+BADGES = {1: "❄️ Первая снежинка", 7: "🐝 Снежная пчёлка", 15: "👑 Хранитель улья",
+          31: f"Титул «{PERFECT_TITLE}»"}
 DAILY = 3
 
 GREETING = (
@@ -21,7 +23,8 @@ GREETING = (
     "Зажигаем огоньки на ёлке! Нажми /winter или напиши «Ёлка». "
     "Каждый день тебя ждут один огонёк и 3 🍯.\n\n"
     "За 1, 7 и 15 огоньков получишь значки в анкету навсегда. "
-    "Пропускать дни можно. Новый подарок открывается в 00:00 МСК."
+    f"Собери все 31 огонёк без пропусков — и получишь вечный титул <b>«{PERFECT_TITLE}»</b>!\n"
+    "Пропуски не сбрасывают прогресс. Новый подарок открывается в 00:00 МСК."
 )
 
 
@@ -105,13 +108,16 @@ def open_present(user_id):
     lines = ["🎄 <b>Зимний улей · 2027</b>",
              f"Зажжено огоньков — <b>{count}</b>", ""]
     lines.append(f"✨ Новый огонёк и +{DAILY} 🍯!" if added else "Сегодня подарок уже открыт.")
-    if added and count in BADGES:
+    if added and count == 31:
+        lines.append(f"🏆 Все 31 огонёк зажжены! Ни дня без подарка.\n"
+                     f"Твой титул навсегда — <b>«{PERFECT_TITLE}»</b>!")
+    elif added and count in BADGES:
         lines.append(f"В анкете новый значок — <b>{BADGES[count]}</b>!")
     lines.append("")
     for goal, title in BADGES.items():
         lines.append(f"{'✅' if count >= goal else '🔒'} {goal} · {title}")
     lines.append("\n" + ("До завтра! Новый подарок в 00:00 МСК · /winter"
-                          if result["day"] < 31 else "Январь заканчивается, а значки остаются с тобой!"))
+                          if result["day"] < 31 else "Январь заканчивается, а награды остаются с тобой!"))
     return "\n".join(lines)
 
 

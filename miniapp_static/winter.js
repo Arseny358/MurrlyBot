@@ -5,15 +5,16 @@ let winterRequest = 0;
 function winterCard() {
   const w = state.winter;
   if (!w?.active) return '';
-  const next = w.next ? esc(w.next.name) + ' · ' + w.next.goal : 'Все значки получены!';
+  const perfect = w.badges.find(b => b.goal === 31);
+  const next = perfect ? esc(perfect.name) : w.next ? esc(w.next.name) + ' · ' + w.next.goal : 'Все значки получены!';
   const label = w.claimed ? (w.last_day ? 'Последний подарок открыт' : 'Новый подарок в 00:00 МСК')
     : 'Забрать подарок · +' + w.reward + ' 🍯';
   return `<section class="winter27">
     <div class="w27-info"><small>1–31 ЯНВАРЯ</small>
       <h2>Зимний улей</h2>
       <strong>Огоньки · ${w.lights} / 31</strong>
-      <div>${w.next ? 'Следующий значок' : 'Коллекция собрана'}</div>
-      <b>${next}</b>
+      <div>${perfect ? '31 день без пропусков!' : w.next?.goal === 31 ? 'За январь без пропусков' : w.next ? 'Следующий значок' : 'Коллекция собрана'}</div>
+      <b${perfect ? ' style="color:#ffdc89"' : ''}>${next}</b>
     </div>
     <canvas width="540" height="600" aria-hidden="true"></canvas>
     <button id="w27-gift" ${w.claimed || winterBusy ? 'disabled' : ''}>${label}</button>
