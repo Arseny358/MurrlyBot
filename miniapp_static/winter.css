@@ -1,0 +1,12 @@
+.winter27{display:grid;grid-template-columns:1fr 48%;align-items:center;margin-top:14px;padding:14px;border:1px solid #477572;border-radius:22px;color:#effffe;background:radial-gradient(ellipse at 75% 42%,#27615e,transparent 55%),linear-gradient(125deg,#102337,#0c333a);overflow:hidden}
+.w27-tree{position:relative;width:100%;max-width:210px;justify-self:center}
+.w27-tree canvas{display:block;width:100%}
+.w27-info{font-size:13px;line-height:1.45}
+.w27-info small{color:#a7e4dc;font-weight:700;letter-spacing:1.5px}
+.w27-info h2{color:#fff;font-size:clamp(18px,5vw,25px);line-height:1.12;margin:6px 0 12px}
+.w27-info strong{color:#ffdc89;font-size:15px}
+.w27-info div{color:#afd3d5;margin-top:14px;font-size:12px}
+#w27-gift{grid-column:1/-1;border:0;border-radius:14px;padding:13px 6px;margin-top:12px;font-size:15px;font-weight:700;background:linear-gradient(115deg,#ffe499,#ffb541);color:#32220f;min-height:46px}
+#w27-gift:disabled{background:#ffffff12;color:#c2e9e5;opacity:1;cursor:default}
+.w27-spark{position:absolute;width:14px;height:14px;border-radius:50%;pointer-events:none;background:#fffbd4;box-shadow:0 0 10px 6px #ffda73;animation:w27-on 1.25s ease-out forwards}
+@keyframes w27-on{0%{transform:translate(-50%,-50%) scale(.1)}35%{transform:translate(-50%,-50%) scale(1.7)}100%{transform:translate(-50%,-50%) scale(2.6);opacity:0}}

@@ -140,7 +140,7 @@ function navBtn(key, ico, title) {
   </button>`;
 }
 
-function render() {
+function render(winterFlash=false) {
   if (!state) return;
   let content = '';
   if (currentTab === 'home') content = homeView();
@@ -154,6 +154,7 @@ function render() {
   document.querySelectorAll('[data-tab]').forEach(btn => btn.onclick = async () => {
     haptic();
     currentTab = btn.dataset.tab;
+    if (state.winter?.active) syncWinter();
     render();
     if (currentTab === 'shop') await refreshShop();
     if (currentTab === 'exchange') await refreshMarket();
@@ -161,6 +162,7 @@ function render() {
   });
 
   bindActions();
+  bindWinter(winterFlash);
   if (currentTab === 'exchange' && state.market) {
     requestAnimationFrame(drawMarketChart);
   }
@@ -173,6 +175,7 @@ function homeView() {
   const golden = state.farm_extra?.golden?.balance || 0;
 
   return `
+    ${winterCard()}
     <div class="grid2">
       <div class="card" data-go="farm">
         <span class="badge">${f.emoji || '🐝'} Ферма L${f.level}</span>
@@ -459,6 +462,7 @@ function profileView() {
   return `
     <div class="section-title"><h2>👤 Профиль</h2></div>
     <div class="profile-list">
+      ${state.winter?.badges.length ? profileItem('Зимний улей · 2027', state.winter.badges.map(b=>b.name).join(' · ')) : ''}
       ${profileItem('Имя / ник', p.display_name || userName())}
       ${profileItem('Возраст', p.age ?? 'не указано')}
       ${profileItem('Город', p.city || 'не указан')}
@@ -1049,6 +1053,7 @@ async function boot() {
     await refreshShop();
 
     refreshTimer = setInterval(async () => {
+      if (!document.hidden && (state.winter?.active || state.winter?.upcoming)) await syncWinter();
       if (currentTab === 'exchange') {
         try { await refreshMarket(); } catch (_) {}
       }

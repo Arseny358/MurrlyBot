@@ -54,7 +54,27 @@ def badges(user_id):
     return [name for goal, name in BADGES.items() if count >= goal]
 
 
-def open_present(user_id):
+def status(user_id):
+    now = bot_now()
+    with connect() as db:
+        row = db.execute("""
+            SELECT COUNT(*) AS lights, MAX(day) AS last_day
+            FROM winter27_lights WHERE user_id=?
+        """, (user_id,)).fetchone()
+    count = row["lights"]
+    return {
+        "active": START <= now < END,
+        "upcoming": now < START,
+        "lights": count,
+        "claimed": row["last_day"] == now.date().isoformat(),
+        "reward": DAILY,
+        "last_day": now.date() == (END - timedelta(days=1)).date(),
+        "badges": [{"goal": n, "name": name} for n, name in BADGES.items() if count >= n],
+        "next": next(({"goal": n, "name": name} for n, name in BADGES.items() if count < n), None),
+    }
+
+
+def claim(user_id):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         now = bot_now()
@@ -74,6 +94,14 @@ def open_present(user_id):
             """, (user_id, DAILY, DAILY))
         count = _count(db, user_id)
 
+    return {"added": bool(added), "lights": count, "day": now.day}
+
+
+def open_present(user_id):
+    result = claim(user_id)
+    if result is None:
+        return None
+    added, count = result["added"], result["lights"]
     lines = ["🎄 <b>Зимний улей · 2027</b>",
              f"Зажжено огоньков — <b>{count}</b>", ""]
     lines.append(f"✨ Новый огонёк и +{DAILY} 🍯!" if added else "Сегодня подарок уже открыт.")
@@ -83,7 +111,7 @@ def open_present(user_id):
     for goal, title in BADGES.items():
         lines.append(f"{'✅' if count >= goal else '🔒'} {goal} · {title}")
     lines.append("\n" + ("До завтра! Новый подарок в 00:00 МСК · /winter"
-                          if now.day < 31 else "Январь заканчивается, а значки остаются с тобой!"))
+                          if result["day"] < 31 else "Январь заканчивается, а значки остаются с тобой!"))
     return "\n".join(lines)
 
 
