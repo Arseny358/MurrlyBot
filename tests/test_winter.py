@@ -1,0 +1,67 @@
+import asyncio
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import database
+import honey
+import winter
+
+
+class WinterTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(patch.object(database, "DB_PATH", Path(tmp.name) / "test.sqlite3"))
+        self.clock = self.enterContext(patch.object(winter, "bot_now", return_value=winter.START))
+        database.init_db()
+        honey.init_honey_db()
+        winter.init_winter_db()
+
+    def test_calendar_and_permanent_rewards(self):
+        self.clock.return_value = winter.START - timedelta(microseconds=1)
+        self.assertIsNone(winter.open_present(1))
+        with database.connect() as db:
+            db.execute("INSERT INTO honey_wallets(user_id,balance) VALUES(1,100)")
+        for day in range(0, 31, 2):
+            self.clock.return_value = winter.START + timedelta(days=day)
+            winter.open_present(1)
+            self.assertIn("уже открыт", winter.open_present(1))
+            self.assertEqual(len(winter.badges(1)), sum(day // 2 + 1 >= n for n in (1, 7, 15)))
+        self.clock.return_value = winter.END - timedelta(microseconds=1)
+        self.assertIn("Первая снежинка", winter.open_present(2))
+        self.clock.return_value = winter.END
+        self.assertFalse(winter.active())
+        self.assertIsNone(winter.open_present(1))
+        winter.init_winter_db()
+        self.assertEqual(len(winter.badges(1)), 3)
+        self.assertEqual(honey.get_wallet(1)["balance"], 148)
+        self.assertEqual(honey.get_wallet(2)["balance"], 3)
+
+    async def test_parallel_claims(self):
+        await asyncio.gather(*(asyncio.to_thread(winter.open_present, 7) for _ in range(5)))
+        self.assertEqual(honey.get_wallet(7)["balance"], 3)
+
+    async def test_restart_and_overlapping_instances(self):
+        for cid in (-1, -2, -3):
+            honey.register_chat(cid, "supergroup")
+        honey.deactivate_chat(-3)
+        bot = AsyncMock()
+        await asyncio.gather(winter.scheduler(bot), winter.scheduler(bot))
+        await winter.scheduler(bot)
+        self.assertCountEqual([c.args[0] for c in bot.send_message.await_args_list], [-1, -2])
+
+    async def test_recover_after_failure_and_stop_january_second(self):
+        honey.register_chat(-1, "group")
+        bot = AsyncMock()
+        bot.send_message.side_effect = [TimeoutError(), None]
+        self.assertEqual(await winter.announce(bot), 1)
+        self.clock.return_value += timedelta(minutes=3)
+        await winter.scheduler(bot)
+        self.assertEqual(bot.send_message.await_count, 2)
+        honey.register_chat(-2, "group")
+        self.clock.return_value = winter.ANNOUNCE_UNTIL
+        await winter.scheduler(bot)
+        self.assertEqual(bot.send_message.await_count, 2)
