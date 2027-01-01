@@ -867,9 +867,97 @@ const groupNames = {
   rules:'📜 Правила',
 };
 
+function playerLabel(p) {
+  const name = [p.name, p.nickname].filter(Boolean).join(' · ') || 'Без имени';
+  return `${esc(name)} · ID ${p.user_id}`;
+}
+
+function bindPlayerSearch() {
+  const form = document.getElementById('player-search');
+  const results = document.getElementById('player-results');
+  const editor = document.getElementById('player-editor');
+  let seq = 0;
+  form.oninput = () => {
+    seq++;
+    results.replaceChildren();
+    editor.replaceChildren();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    form.oninput();
+    const id = seq;
+    try {
+      const players = await api('/api/admin/players?q=' + encodeURIComponent(form.elements.q.value.trim()));
+      if (id !== seq) return;
+      results.innerHTML = players.length ? players.map(p =>
+        `<button class="btn secondary" style="margin-top:8px;overflow-wrap:anywhere" data-player="${p.user_id}">${playerLabel(p)}</button>`
+      ).join('') : '<p class="muted">Никого не нашли. Проверьте Telegram ID.</p>';
+      if (players.length === 20) results.insertAdjacentHTML('beforeend','<p>Первые 20 совпадений. Уточните имя или укажите ID.</p>');
+    } catch (err) { if (id === seq) toast(err.message, true); }
+  };
+  results.onclick = async e => {
+    const uid = e.target.closest('[data-player]')?.dataset.player;
+    if (!uid) return;
+    const id = ++seq;
+    editor.replaceChildren();
+    try {
+      const player = await api('/api/admin/players/' + uid);
+      if (id === seq) editPlayer(editor, player);
+    } catch (err) { if (id === seq) toast(err.message, true); }
+  };
+}
+
+function editPlayer(editor, p) {
+  editor.innerHTML = `
+    <h3 style="overflow-wrap:anywhere">${playerLabel(p)}</h3>
+    <p class="muted">${p.has_farm ? '' : 'Фермы ещё нет. Показаны начальные уровни. '}Укажите итоговые значения. Стоимость улучшений не списывается.</p>
+    <form>
+      ${Object.entries(p.fields).map(([key,[label,min,max]]) =>
+        `<label class="setting-row"><span>${esc(label)}${max < 100 ? ' ('+min+'–'+max+')' : ''}</span>
+          <input class="input" type="number" inputmode="numeric" name="${key}" required step="1" min="${min}" max="${max}" value="${p.values[key]}">
+        </label>`).join('')}
+      <button class="btn" type="submit">Проверить изменения</button>
+    </form>`;
+  editor.scrollIntoView({block:'nearest'});
+  const form = editor.querySelector('form');
+  form.onsubmit = e => {
+    e.preventDefault();
+    const changes = {}, before = {}, lines = [];
+    for (const [key,[label]] of Object.entries(p.fields)) {
+      const value = form.elements[key].valueAsNumber;
+      if (value === p.values[key]) continue;
+      before[key] = p.values[key];
+      changes[key] = value;
+      lines.push(`<p>${esc(label)} · ${before[key]} → <b>${value}</b></p>`);
+    }
+    if (!lines.length) return toast('Значения не изменились');
+    openModal('Подтвердите изменения', `
+      <b style="overflow-wrap:anywhere">${playerLabel(p)}</b>${lines.join('')}
+      <button class="btn success" id="player-save">Сохранить</button>
+      <button class="btn secondary" id="player-cancel" style="margin-top:8px">Отмена</button>`);
+    document.getElementById('player-cancel').onclick = closeModal;
+    const save = document.getElementById('player-save');
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await api('/api/admin/players/' + p.user_id, {
+          method:'PUT', body:JSON.stringify({before, changes})
+        });
+      } catch (err) {
+        if (save.isConnected) closeModal();
+        return toast(err.message, true);
+      }
+      if (save.isConnected) closeModal();
+      toast('Сохранено · ID ' + p.user_id);
+      if (form.isConnected) await renderAdmin();
+    };
+  };
+}
+
 async function renderAdmin() {
   try {
     const d = await api('/api/admin/dashboard');
+    currentTab = 'admin';
     appEl.innerHTML = `<div class="shell">
       <div class="admin-top">
         <div>
@@ -878,6 +966,18 @@ async function renderAdmin() {
         </div>
         <button class="icon-btn" id="admin-close">✕</button>
       </div>
+
+      <details class="admin-group">
+        <summary>👤 Восстановить прогресс игрока</summary>
+        <div style="padding:0 14px 14px">
+          <form id="player-search">
+            <input class="input" name="q" maxlength="100" placeholder="Telegram ID, имя или имя в анкете" required>
+            <button type="submit" class="btn secondary" style="margin-top:8px">Найти игрока</button>
+          </form>
+          <div id="player-results"></div>
+          <div id="player-editor"></div>
+        </div>
+      </details>
 
       <div class="grid2">
         <div class="card"><h3>👥 Пользователи</h3><div class="big">${d.stats.users}</div></div>
@@ -925,6 +1025,7 @@ async function renderAdmin() {
       <button class="btn danger" id="admin-logout" style="margin-top:14px">🚪 Выйти из админки</button>
     </div>`;
 
+    bindPlayerSearch();
     document.getElementById('admin-close').onclick = () => { currentTab='profile'; render(); };
     document.getElementById('admin-logout').onclick = adminLogout;
     document.getElementById('admin-giveaway').onclick = adminGiveaway;

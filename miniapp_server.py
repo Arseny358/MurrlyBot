@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from aiogram.types import Update
 
 import winter
+import admin_progress
 from backup import create_backup_archive
 from config import (
     DEFAULT_CONFIG,
@@ -858,6 +859,21 @@ def _admin_settings_payload():
             })
         groups[group] = rows
     return groups
+
+
+@app.get("/api/admin/players")
+def admin_players(q: str, user=Depends(require_admin)):
+    return admin_progress.search(q)
+
+
+@app.get("/api/admin/players/{uid}")
+def admin_player(uid: int, user=Depends(require_admin)):
+    return admin_progress.read(uid)
+
+
+@app.put("/api/admin/players/{uid}")
+def admin_update_player(uid: int, payload: dict = Body(...), user=Depends(require_admin)):
+    return admin_progress.update(uid, user["id"], payload)
 
 
 @app.get("/api/admin/dashboard")
