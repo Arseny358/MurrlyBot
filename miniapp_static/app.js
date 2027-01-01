@@ -141,7 +141,7 @@ function navBtn(key, ico, title) {
 }
 
 function render(winterFlash=false) {
-  if (!state) return;
+  if (!state || currentTab === 'admin') return;
   let content = '';
   if (currentTab === 'home') content = homeView();
   if (currentTab === 'farm') content = farmView();
@@ -476,7 +476,9 @@ function profileView() {
     <div class="section-title"><h2>Дополнительно</h2></div>
     <button class="btn secondary" data-open="vip">👑 VIP</button>
     <button class="btn secondary" data-open="rules">📜 Правила</button>
-    ${state.admin_eligible ? `<button class="btn" id="open-admin">🛠 Панель управления</button>` : ''}
+    ${state.admin_eligible ? `
+      <button class="btn" id="open-admin">🛠 Панель управления</button>
+      <button class="btn secondary" id="open-progress" style="margin-top:8px">👤 Восстановить прогресс игрока</button>` : ''}
   `;
 }
 
@@ -566,7 +568,9 @@ function bindActions() {
   if (marketSell) marketSell.onclick = marketSellHny;
 
   const admin = document.getElementById('open-admin');
-  if (admin) admin.onclick = openAdmin;
+  if (admin) admin.onclick = () => openAdmin();
+  const progress = document.getElementById('open-progress');
+  if (progress) progress.onclick = () => openAdmin(true);
 }
 
 function showRules() {
@@ -827,7 +831,7 @@ function drawMarketChart() {
 
 // ---------------- ADMIN UI ----------------
 
-async function openAdmin() {
+async function openAdmin(toPlayer = false) {
   if (!state.admin_eligible) return;
   if (!adminSession) {
     openModal('🛠 Вход администратора', `
@@ -835,13 +839,13 @@ async function openAdmin() {
       <input class="input" id="admin-password" type="password" placeholder="Пароль" autocomplete="current-password">
       <button class="btn" id="admin-login" style="margin-top:10px">Войти</button>
     `);
-    document.getElementById('admin-login').onclick = adminLogin;
+    document.getElementById('admin-login').onclick = () => adminLogin(toPlayer);
     return;
   }
-  await renderAdmin();
+  await renderAdmin(toPlayer);
 }
 
-async function adminLogin() {
+async function adminLogin(toPlayer) {
   const password = document.getElementById('admin-password').value;
   try {
     const d = await api('/api/admin/login', {
@@ -852,7 +856,7 @@ async function adminLogin() {
     sessionStorage.setItem('murrly_admin_session', adminSession);
     closeModal();
     notify('success');
-    await renderAdmin();
+    await renderAdmin(toPlayer);
   } catch(e) { notify('error'); toast(e.message, true); }
 }
 
@@ -954,7 +958,7 @@ function editPlayer(editor, p) {
   };
 }
 
-async function renderAdmin() {
+async function renderAdmin(toPlayer = false) {
   try {
     const d = await api('/api/admin/dashboard');
     currentTab = 'admin';
@@ -967,9 +971,9 @@ async function renderAdmin() {
         <button class="icon-btn" id="admin-close">✕</button>
       </div>
 
-      <details class="admin-group">
-        <summary>👤 Восстановить прогресс игрока</summary>
-        <div style="padding:0 14px 14px">
+      <section class="card" id="player-panel" style="margin:12px 0">
+        <h3>👤 Восстановить прогресс игрока</h3>
+        <div style="margin-top:10px">
           <form id="player-search">
             <input class="input" name="q" maxlength="100" placeholder="Telegram ID, имя или имя в анкете" required>
             <button type="submit" class="btn secondary" style="margin-top:8px">Найти игрока</button>
@@ -977,7 +981,7 @@ async function renderAdmin() {
           <div id="player-results"></div>
           <div id="player-editor"></div>
         </div>
-      </details>
+      </section>
 
       <div class="grid2">
         <div class="card"><h3>👥 Пользователи</h3><div class="big">${d.stats.users}</div></div>
@@ -1026,6 +1030,11 @@ async function renderAdmin() {
     </div>`;
 
     bindPlayerSearch();
+    // The profile button is below the fold. Do not retain its scroll offset.
+    window.scrollTo(0, 0);
+    if (toPlayer) {
+      document.getElementById('player-panel').scrollIntoView({block:'start'});
+    }
     document.getElementById('admin-close').onclick = () => { currentTab='profile'; render(); };
     document.getElementById('admin-logout').onclick = adminLogout;
     document.getElementById('admin-giveaway').onclick = adminGiveaway;
@@ -1045,7 +1054,7 @@ async function renderAdmin() {
     if (!adminSession) {
       currentTab='profile';
       render();
-      openAdmin();
+      openAdmin(toPlayer);
     } else {
       toast(e.message, true);
     }
