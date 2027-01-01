@@ -424,6 +424,7 @@ async def run():
             instance_token=instance_token,
         )
     )
+    print("Mini App: player editor v27-3", flush=True)
     print(f"MurrlyBot webhook + Mini App starting on 0.0.0.0:{port}", flush=True)
 
     shutdown_task = asyncio.create_task(shutdown_requested.wait())
